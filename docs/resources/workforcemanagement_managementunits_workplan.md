@@ -2,13 +2,13 @@
 page_title: "genesyscloud_workforcemanagement_managementunits_workplan Resource - terraform-provider-genesyscloud"
 subcategory: ""
 description: |-
-  Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan. An enabled work plan is validated by Genesys Cloud while planning, so a work plan that would be rejected fails the plan with the validation messages. This needs every value to be known, so a work plan that depends on resources created in the same run is only validated when it is applied.
+  Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan.
 ---
 # genesyscloud_workforcemanagement_managementunits_workplan (Resource)
 
 <!-- This document is automatically generated. Do not edit manually. Make changes to the schema, examples, or apis.md files in examples/resources/ and run 'make docs' to regenerate. -->
 
-Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan. An enabled work plan is validated by Genesys Cloud while planning, so a work plan that would be rejected fails the plan with the validation messages. This needs every value to be known, so a work plan that depends on resources created in the same run is only validated when it is applied.
+Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan.
 
 ## API Usage
 
@@ -20,7 +20,6 @@ The following Genesys Cloud APIs are used by this resource. Ensure your OAuth Cl
 * [DELETE /api/v2/workforcemanagement/managementunits/{managementUnitId}/workplans/{workPlanId}](https://developer.genesys.cloud/devapps/api-explorer#delete-api-v2-workforcemanagement-managementunits--managementUnitId--workplans--workPlanId-)
 * [GET /api/v2/workforcemanagement/managementunits/{managementUnitId}/workplans/{workPlanId}](https://developer.genesys.cloud/devapps/api-explorer#get-api-v2-workforcemanagement-managementunits--managementUnitId--workplans--workPlanId-)
 * [PATCH /api/v2/workforcemanagement/managementunits/{managementUnitId}/workplans/{workPlanId}](https://developer.genesys.cloud/devapps/api-explorer#patch-api-v2-workforcemanagement-managementunits--managementUnitId--workplans--workPlanId-)
-* [POST /api/v2/workforcemanagement/managementunits/{managementUnitId}/workplans/{workPlanId}/validate](https://developer.genesys.cloud/devapps/api-explorer#post-api-v2-workforcemanagement-managementunits--managementUnitId--workplans--workPlanId--validate)
 
 ## Permissions and Scopes
 
@@ -116,7 +115,7 @@ resource "genesyscloud_workforcemanagement_managementunits_workplan" "example_wo
 - `shift_start_variance_period` (String) The period over which the maximum shift start variance is applied. Valid values: Weekly, PlanningPeriod.
 - `shift_start_variance_type` (String) Ensures an agent starts each workday within a threshold. Valid values: ShiftStart, ShiftStartAndPaidDuration.
 - `shift_start_variances` (Block Set) The variance in minutes among the start times of shifts, per set of days. (see [below for nested schema](#nestedblock--shift_start_variances))
-- `shifts` (Block List) The shifts of this work plan. Shifts are matched to the shifts already on the work plan by name, so names must be unique. Genesys Cloud does not keep shifts in a stable order, so the order of the configuration is kept but has no meaning. (see [below for nested schema](#nestedblock--shifts))
+- `shifts` (Block List) The shifts of this work plan. Shift names do not have to be unique, so a configured shift is matched to the existing shift in the same position as it had in the last applied configuration: changing a shift edits it, adding one at the end adds a shift, and removing one from the end deletes it. Reordering the shifts edits them in place. Genesys Cloud does not keep shifts in a stable order, so a shift that is new to the state is placed after the known ones. (see [below for nested schema](#nestedblock--shifts))
 - `weekly_exact_paid_minutes` (Number) The exact weekly paid time in minutes. Used if flexible_weekly_paid_time is false.
 - `weekly_maximum_paid_minutes` (Number) The maximum weekly paid time in minutes. Used if flexible_weekly_paid_time is true.
 - `weekly_minimum_paid_minutes` (Number) The minimum weekly paid time in minutes. Used if flexible_weekly_paid_time is true.
@@ -124,7 +123,6 @@ resource "genesyscloud_workforcemanagement_managementunits_workplan" "example_wo
 ### Read-Only
 
 - `id` (String) The ID of this resource.
-- `valid` (Boolean) Whether the work plan is valid.
 
 <a id="nestedblock--shift_start_variances"></a>
 ### Nested Schema for `shift_start_variances`
@@ -140,7 +138,7 @@ Required:
 
 Required:
 
-- `name` (String) The name of the shift. Shift names must be unique within a work plan, because shifts are matched to existing shifts by name.
+- `name` (String) The name of the shift. It is a description, so it does not have to be unique.
 
 Optional:
 
@@ -165,6 +163,10 @@ Optional:
 - `minimum_paid_time_minutes` (Number) The minimum paid time in minutes of the shift. Used if flexible_paid_time is true.
 - `planning_period_constraints` (Block List, Max: 1) Constraints on the number of times this shift is worked per planning period. (see [below for nested schema](#nestedblock--shifts--planning_period_constraints))
 - `start_increment_minutes` (Number) The increment in minutes that contributes to the different possible start times for the shift. Used if flexible_start_time is true.
+
+Read-Only:
+
+- `id` (String) The id of the shift. Genesys Cloud does not keep the order of shifts and nothing else about a shift has to be unique, so a configured shift is matched to the shift in the same position as it was in the last applied configuration.
 
 <a id="nestedblock--shifts--activities"></a>
 ### Nested Schema for `shifts.activities`

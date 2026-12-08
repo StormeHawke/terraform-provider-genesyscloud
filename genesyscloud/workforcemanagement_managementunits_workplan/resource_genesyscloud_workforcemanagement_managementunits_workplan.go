@@ -63,11 +63,7 @@ func createWorkPlan(ctx context.Context, d *schema.ResourceData, meta interface{
 	log.Printf("Creating management unit %s work plan %s", managementUnitId, *workPlan.Name)
 	created, resp, err := proxy.createWorkPlan(ctx, managementUnitId, workPlan)
 	if err != nil {
-		details := validationDetails(ctx, proxy, managementUnitId, newWorkPlanId, resp, func() *platformclientv2.Workplan {
-			request, _ := buildUpdateWorkPlanRequest(d.GetRawConfig(), &platformclientv2.Workplan{})
-			return request
-		})
-		return util.BuildAPIDiagnosticError(ResourceType, fmt.Sprintf("Failed to create management unit %s work plan %s: %s%s", managementUnitId, *workPlan.Name, err, details), resp)
+		return util.BuildAPIDiagnosticError(ResourceType, fmt.Sprintf("Failed to create management unit %s work plan %s: %s", managementUnitId, *workPlan.Name, err), resp)
 	}
 
 	d.SetId(managementUnitId + "/" + *created.Id)
@@ -101,9 +97,6 @@ func readWorkPlan(ctx context.Context, d *schema.ResourceData, meta interface{})
 				_ = d.Set(key, nil)
 			}
 		}
-		if workPlan.Valid != nil {
-			_ = d.Set("valid", *workPlan.Valid)
-		}
 		if workPlan.OptionalDays != nil {
 			_ = d.Set("optional_days", wfm.StringSet(*workPlan.OptionalDays.Values))
 		}
@@ -124,6 +117,8 @@ func updateWorkPlan(ctx context.Context, d *schema.ResourceData, meta interface{
 	managementUnitId, workPlanId := SplitWorkPlanTerraformId(d.Id())
 
 	log.Printf("Updating management unit %s work plan %s", managementUnitId, workPlanId)
+	previousShifts, _ := d.GetChange("shifts")
+	previousShiftIds := shiftIds(previousShifts)
 
 	// The patch is built against the current shifts and agents of the work plan, and carries its version for optimistic
 	// locking, so a version conflict reads the work plan again and rebuilds the patch.
@@ -133,10 +128,7 @@ func updateWorkPlan(ctx context.Context, d *schema.ResourceData, meta interface{
 			return retry.NonRetryableError(util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to read management unit %s work plan %s before update: %s", managementUnitId, workPlanId, err), resp))
 		}
 
-		request, err := buildUpdateWorkPlanRequest(d.GetRawConfig(), current)
-		if err != nil {
-			return retry.NonRetryableError(fmt.Errorf("failed to update management unit %s work plan %s: %w", managementUnitId, workPlanId, err))
-		}
+		request := buildUpdateWorkPlanRequest(d.GetRawConfig(), current, previousShiftIds)
 
 		_, resp, err = proxy.updateWorkPlan(ctx, managementUnitId, workPlanId, request)
 		if err == nil {
@@ -145,8 +137,7 @@ func updateWorkPlan(ctx context.Context, d *schema.ResourceData, meta interface{
 		if util.IsStatus409(resp) {
 			return retry.RetryableError(util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to update management unit %s work plan %s: %s", managementUnitId, workPlanId, err), resp))
 		}
-		details := validationDetails(ctx, proxy, managementUnitId, workPlanId, resp, func() *platformclientv2.Workplan { return request })
-		return retry.NonRetryableError(util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to update management unit %s work plan %s: %s%s", managementUnitId, workPlanId, err, details), resp))
+		return retry.NonRetryableError(util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to update management unit %s work plan %s: %s", managementUnitId, workPlanId, err), resp))
 	})
 	if diagErr != nil {
 		return diagErr
@@ -229,27 +220,14 @@ func unassignAgents(ctx context.Context, proxy *workPlanProxy, managementUnitId 
 	})
 }
 
-// newWorkPlanId is the id the validate route takes for a work plan that does not exist yet
-const newWorkPlanId = "new"
-
-// validationDetails explains why a rejected create or update failed validation. The save only reports that the work plan failed
-// validation, while the validate route (which saves nothing) says what is wrong, so it is asked after a 400.
-// It returns an empty string when the failure was not a validation failure or the messages could not be read.
-func validationDetails(ctx context.Context, proxy *workPlanProxy, managementUnitId string, workPlanId string, saveResp *platformclientv2.APIResponse, request func() *platformclientv2.Workplan) string {
-	if saveResp == nil || saveResp.StatusCode != 400 {
-		return ""
+// shiftIds returns the ids of the shifts of the state, in order
+func shiftIds(shifts interface{}) []string {
+	var ids []string
+	list, _ := shifts.([]interface{})
+	for _, shift := range list {
+		shiftMap, _ := shift.(map[string]interface{})
+		id, _ := shiftMap["id"].(string)
+		ids = append(ids, id)
 	}
-	workPlan := request()
-	if workPlan == nil {
-		return ""
-	}
-
-	validation, _, err := proxy.validateWorkPlan(ctx, managementUnitId, workPlanId, toValidationRequest(workPlan))
-	if err != nil {
-		return ""
-	}
-	if messages := formatValidationMessages(validation); messages != "" {
-		return "\n\nValidation messages:\n" + messages
-	}
-	return ""
+	return ids
 }
