@@ -23,7 +23,6 @@ type getAllWorkPlansFunc func(ctx context.Context, p *workPlanProxy, managementU
 type getWorkPlanIdByNameFunc func(ctx context.Context, p *workPlanProxy, managementUnitId string, name string) (string, *platformclientv2.APIResponse, error)
 type getWorkPlanByIdFunc func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error)
 type updateWorkPlanFunc func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplan) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error)
-type validateWorkPlanFunc func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error)
 type deleteWorkPlanFunc func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string) (*platformclientv2.APIResponse, error)
 type getAllManagementUnitsFunc func(ctx context.Context, p *workPlanProxy) (*[]platformclientv2.Managementunit, *platformclientv2.APIResponse, error)
 
@@ -36,7 +35,6 @@ type workPlanProxy struct {
 	getWorkPlanIdByNameAttr   getWorkPlanIdByNameFunc
 	getWorkPlanByIdAttr       getWorkPlanByIdFunc
 	updateWorkPlanAttr        updateWorkPlanFunc
-	validateWorkPlanAttr      validateWorkPlanFunc
 	deleteWorkPlanAttr        deleteWorkPlanFunc
 	getAllManagementUnitsAttr getAllManagementUnitsFunc
 }
@@ -52,7 +50,6 @@ func newWorkPlanProxy(clientConfig *platformclientv2.Configuration) *workPlanPro
 		getWorkPlanIdByNameAttr:   getWorkPlanIdByNameFn,
 		getWorkPlanByIdAttr:       getWorkPlanByIdFn,
 		updateWorkPlanAttr:        updateWorkPlanFn,
-		validateWorkPlanAttr:      validateWorkPlanFn,
 		deleteWorkPlanAttr:        deleteWorkPlanFn,
 		getAllManagementUnitsAttr: getAllManagementUnitsFn,
 	}
@@ -91,11 +88,6 @@ func (p *workPlanProxy) getWorkPlanById(ctx context.Context, managementUnitId st
 // updateWorkPlan updates a Genesys Cloud work plan
 func (p *workPlanProxy) updateWorkPlan(ctx context.Context, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplan) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error) {
 	return p.updateWorkPlanAttr(ctx, p, managementUnitId, workPlanId, workPlan)
-}
-
-// validateWorkPlan validates a work plan without saving it. Use the id "new" to validate a work plan that does not exist yet.
-func (p *workPlanProxy) validateWorkPlan(ctx context.Context, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-	return p.validateWorkPlanAttr(ctx, p, managementUnitId, workPlanId, workPlan)
 }
 
 // deleteWorkPlan deletes a Genesys Cloud work plan by id
@@ -148,11 +140,6 @@ func getWorkPlanByIdFn(ctx context.Context, p *workPlanProxy, managementUnitId s
 // updateWorkPlanFn is an implementation of the function to update a Genesys Cloud work plan
 func updateWorkPlanFn(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplan) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error) {
 	return p.workforceManagementApi.PatchWorkforcemanagementManagementunitWorkplan(managementUnitId, workPlanId, *workPlan, "")
-}
-
-// validateWorkPlanFn is an implementation of the function to validate a Genesys Cloud work plan, with the validation messages expanded
-func validateWorkPlanFn(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-	return p.workforceManagementApi.PostWorkforcemanagementManagementunitWorkplanValidate(managementUnitId, workPlanId, *workPlan, []string{"messages"})
 }
 
 // deleteWorkPlanFn is an implementation function for deleting a Genesys Cloud work plan

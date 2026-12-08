@@ -65,39 +65,8 @@ func createWorkPlanRotation(ctx context.Context, d *schema.ResourceData, meta in
 	}
 	d.SetId(managementUnitId + "/" + *created.Id)
 
-	// Genesys Cloud always creates a work plan rotation enabled, so a disabled one needs a second request
-	if enabled := wfm.BoolOf(config, "enabled"); enabled != nil && !*enabled {
-		if diagErr := disableWorkPlanRotation(ctx, proxy, managementUnitId, *created.Id); diagErr != nil {
-			return diagErr
-		}
-	}
-
 	log.Printf("Created management unit %s work plan rotation %s %s", managementUnitId, *created.Id, *rotation.Name)
 	return readWorkPlanRotation(ctx, d, meta)
-}
-
-// disableWorkPlanRotation disables a work plan rotation that was just created
-func disableWorkPlanRotation(ctx context.Context, proxy *workPlanRotationProxy, managementUnitId string, rotationId string) diag.Diagnostics {
-	return util.WithRetries(ctx, util.UpdateRetryTimeout, func() *retry.RetryError {
-		current, resp, err := proxy.getWorkPlanRotationById(ctx, managementUnitId, rotationId)
-		if err != nil {
-			return retry.NonRetryableError(util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to read management unit %s work plan rotation %s before disabling it: %s", managementUnitId, rotationId, err), resp))
-		}
-
-		request := &platformclientv2.Updateworkplanrotationrequest{Enabled: platformclientv2.Bool(false)}
-		if current.Metadata.Version != nil {
-			request.Metadata = &platformclientv2.Wfmversionedentitymetadata{Version: current.Metadata.Version}
-		}
-		_, resp, err = proxy.updateWorkPlanRotation(ctx, managementUnitId, rotationId, request)
-		if err == nil {
-			return nil
-		}
-		builtDiagErr := util.BuildWithRetriesApiDiagnosticError(ResourceType, fmt.Sprintf("Failed to disable management unit %s work plan rotation %s: %s", managementUnitId, rotationId, err), resp)
-		if util.IsStatus409(resp) {
-			return retry.RetryableError(builtDiagErr)
-		}
-		return retry.NonRetryableError(builtDiagErr)
-	})
 }
 
 // readWorkPlanRotation is used by the workforcemanagement_managementunits_workplanrotation resource to read a work plan rotation from Genesys Cloud

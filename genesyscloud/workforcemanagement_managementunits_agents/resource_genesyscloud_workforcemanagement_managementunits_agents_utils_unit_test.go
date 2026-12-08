@@ -194,7 +194,7 @@ func TestUnitApplyAgentsSendsLargeMovesAsOneRequest(t *testing.T) {
 	}
 }
 
-func TestUnitApplyAgentsSplitsMovesAboveTheMoveLimit(t *testing.T) {
+func TestUnitApplyAgentsSendsEveryMoveInOneRequest(t *testing.T) {
 	fastPolling(t)
 	users := make([]string, 3200)
 	for i := range users {
@@ -206,11 +206,7 @@ func TestUnitApplyAgentsSplitsMovesAboveTheMoveLimit(t *testing.T) {
 	if diagErr != nil {
 		t.Fatalf("unexpected error: %v", diagErr)
 	}
-	if len(api.movedIn) != 3 || len(api.movedIn[0]) != 1500 || len(api.movedIn[1]) != 1500 || len(api.movedIn[2]) != 200 {
-		sizes := make([]int, len(api.movedIn))
-		for i, batch := range api.movedIn {
-			sizes[i] = len(batch)
-		}
-		t.Errorf("expected move requests of 1500, 1500 and 200 users, got %v", sizes)
+	if len(api.movedIn) != 1 || len(api.movedIn[0]) != 3200 {
+		t.Errorf("expected a single move request with all 3200 users, got %d request(s)", len(api.movedIn))
 	}
 }

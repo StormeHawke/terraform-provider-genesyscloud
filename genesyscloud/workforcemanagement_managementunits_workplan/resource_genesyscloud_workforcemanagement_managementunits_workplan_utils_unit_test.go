@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
-	"sort"
-	"strings"
 	"testing"
 
 	"github.com/hashicorp/go-cty/cty"
@@ -38,7 +36,7 @@ func TestUnitScalarKeysExistOnTheSdkTypes(t *testing.T) {
 		keys     []string
 		sdkTypes []interface{}
 	}{
-		{workPlanScalarKeys, []interface{}{&platformclientv2.Createworkplan{}, &platformclientv2.Workplan{}, &platformclientv2.Workplanvalidationrequest{}}},
+		{workPlanScalarKeys, []interface{}{&platformclientv2.Createworkplan{}, &platformclientv2.Workplan{}}},
 		{shiftScalarKeys, []interface{}{&platformclientv2.Createworkplanshift{}, &platformclientv2.Workplanshift{}}},
 		{activityScalarKeys, []interface{}{&platformclientv2.Createworkplanactivity{}, &platformclientv2.Workplanactivity{}}},
 		{planningPeriodConstraintKeys, []interface{}{&platformclientv2.Planningperiodshiftconstraints{}}},
@@ -67,8 +65,8 @@ func TestUnitEverySchemaAttributeIsHandled(t *testing.T) {
 		attributes map[string]*schema.Schema
 		handled    map[string]bool
 	}{
-		"work plan": {ResourceWorkPlan().Schema, covered(workPlanScalarKeys, "management_unit_id", "valid", "optional_days", "shift_start_variances", "shifts", "agent_ids")},
-		"shift":     {shiftResource.Schema, covered(shiftScalarKeys, "days", "planning_period_constraints", "activities")},
+		"work plan": {ResourceWorkPlan().Schema, covered(workPlanScalarKeys, "management_unit_id", "optional_days", "shift_start_variances", "shifts", "agent_ids")},
+		"shift":     {shiftResource.Schema, covered(shiftScalarKeys, "id", "days", "planning_period_constraints", "activities")},
 		"activity":  {activityResource.Schema, covered(activityScalarKeys)},
 	}
 	for name, check := range checks {
@@ -128,32 +126,54 @@ func activity(id string, code string, length int) platformclientv2.Workplanactiv
 	return result
 }
 
-func TestUnitBuildShiftUpdatesMatchesByNameAndAddsAndDeletes(t *testing.T) {
+func TestUnitBuildShiftUpdatesMatchesByPreviousIdAndAddsAndDeletes(t *testing.T) {
 	existing := []platformclientv2.Workplanshift{shift("Early", "0"), shift("Late", "1"), shift("Old", "2")}
-	configured := []platformclientv2.Workplanshift{shift("Late", ""), shift("New", ""), shift("Early", "")}
+	// the shifts in the order of the last applied configuration: Early, Late
+	previousIds := []string{"0", "1"}
+	configured := []platformclientv2.Workplanshift{shift("Early renamed", ""), shift("Late", ""), shift("New", "")}
 
-	updates, err := buildShiftUpdates(existing, configured)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	updates := buildShiftUpdates(existing, configured, previousIds)
 
-	byName := map[string]platformclientv2.Workplanshift{}
+	var edited, added []platformclientv2.Workplanshift
 	var deleted []string
 	for _, update := range updates {
-		if update.Delete != nil && *update.Delete {
+		switch {
+		case update.Delete != nil && *update.Delete:
 			deleted = append(deleted, *update.Id)
-			continue
+		case update.Id != nil:
+			edited = append(edited, update)
+		default:
+			added = append(added, update)
 		}
-		byName[*update.Name] = update
 	}
-	if byName["Early"].Id == nil || *byName["Early"].Id != "0" || byName["Late"].Id == nil || *byName["Late"].Id != "1" {
-		t.Errorf("existing shifts must be edited by id, got %+v", byName)
+	if len(edited) != 2 || *edited[0].Id != "0" || *edited[0].Name != "Early renamed" || *edited[1].Id != "1" {
+		t.Errorf("expected the first two shifts to be edited in place by id, got %+v", edited)
 	}
-	if byName["New"].Id != nil {
-		t.Error("a shift with a new name must be added without an id")
+	if len(added) != 1 || *added[0].Name != "New" {
+		t.Errorf("expected the shift beyond the previous ones to be added without an id, got %+v", added)
 	}
 	if !reflect.DeepEqual(deleted, []string{"2"}) {
-		t.Errorf("expected the shift that is no longer configured to be deleted, got %v", deleted)
+		t.Errorf("expected the shift that is not matched to be deleted, got %v", deleted)
+	}
+}
+
+func TestUnitBuildShiftUpdatesToleratesShiftsWithTheSameName(t *testing.T) {
+	// every field except the id can be identical, and that must not matter
+	existing := []platformclientv2.Workplanshift{shift("Day", "10"), shift("Day", "11")}
+	configured := []platformclientv2.Workplanshift{shift("Day", ""), shift("Day", "")}
+
+	updates := buildShiftUpdates(existing, configured, []string{"10", "11"})
+	if len(updates) != 2 || *updates[0].Id != "10" || *updates[1].Id != "11" {
+		t.Errorf("expected both shifts to be edited by their own id, got %+v", updates)
+	}
+}
+
+func TestUnitBuildShiftUpdatesAddsAShiftWhoseIdIsGone(t *testing.T) {
+	existing := []platformclientv2.Workplanshift{shift("Other", "7")}
+	updates := buildShiftUpdates(existing, []platformclientv2.Workplanshift{shift("Day", "")}, []string{"3"})
+
+	if len(updates) != 2 || updates[0].Id != nil || !*updates[1].Delete {
+		t.Errorf("expected the configured shift to be added and the unmatched existing one deleted, got %+v", updates)
 	}
 }
 
@@ -162,10 +182,7 @@ func TestUnitBuildShiftUpdatesLeavesActivitiesAloneWhenTheyMatch(t *testing.T) {
 	// configured in a different order than they are stored, and without the values the api filled in
 	configured := []platformclientv2.Workplanshift{shift("Day", "", activity("", "meal", 30), activity("", "break", 15))}
 
-	updates, err := buildShiftUpdates(existing, configured)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	updates := buildShiftUpdates(existing, configured, []string{"0"})
 	if len(updates) != 1 || updates[0].Activities != nil {
 		t.Errorf("activities that already match must not be sent, got %+v", updates[0].Activities)
 	}
@@ -175,10 +192,7 @@ func TestUnitBuildShiftUpdatesReplacesActivitiesThatDiffer(t *testing.T) {
 	existing := []platformclientv2.Workplanshift{shift("Day", "0", activity("a", "break", 15))}
 	configured := []platformclientv2.Workplanshift{shift("Day", "", activity("", "break", 20))}
 
-	updates, err := buildShiftUpdates(existing, configured)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	updates := buildShiftUpdates(existing, configured, []string{"0"})
 	activities := *updates[0].Activities
 	if len(activities) != 2 || activities[0].Delete == nil || !*activities[0].Delete || *activities[0].Id != "a" {
 		t.Errorf("expected the existing activity to be deleted first, got %+v", activities)
@@ -190,21 +204,13 @@ func TestUnitBuildShiftUpdatesReplacesActivitiesThatDiffer(t *testing.T) {
 
 func TestUnitBuildShiftUpdatesClearsActivitiesWhenConfiguredEmpty(t *testing.T) {
 	existing := []platformclientv2.Workplanshift{shift("Day", "0", activity("a", "break", 15))}
-	configured := []platformclientv2.Workplanshift{shift("Day", "", []platformclientv2.Workplanactivity{}...)}
+	configured := []platformclientv2.Workplanshift{shift("Day", "")}
 	empty := []platformclientv2.Workplanactivity{}
 	configured[0].Activities = &empty
 
-	updates, _ := buildShiftUpdates(existing, configured)
+	updates := buildShiftUpdates(existing, configured, []string{"0"})
 	if updates[0].Activities == nil || len(*updates[0].Activities) != 1 || !*(*updates[0].Activities)[0].Delete {
 		t.Errorf("expected the only activity to be deleted, got %+v", updates[0].Activities)
-	}
-}
-
-func TestUnitBuildShiftUpdatesRejectsAmbiguousExistingNames(t *testing.T) {
-	existing := []platformclientv2.Workplanshift{shift("Day", "0"), shift("Day", "1")}
-	_, err := buildShiftUpdates(existing, []platformclientv2.Workplanshift{shift("Day", "")})
-	if err == nil || !strings.Contains(err.Error(), "cannot be told apart") {
-		t.Errorf("expected an error about duplicate existing names, got %v", err)
 	}
 }
 
@@ -230,10 +236,7 @@ func TestUnitBuildUpdateWorkPlanRequestLeavesUnconfiguredPartsAlone(t *testing.T
 		"agent_ids": cty.NullVal(cty.DynamicPseudoType),
 	})
 
-	request, err := buildUpdateWorkPlanRequest(config, current)
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
+	request := buildUpdateWorkPlanRequest(config, current, nil)
 	if request.Shifts != nil || request.Agents != nil {
 		t.Errorf("shifts and agents that are not configured must not be sent, got %+v %+v", request.Shifts, request.Agents)
 	}
@@ -275,30 +278,49 @@ func TestUnitBuildCreateWorkPlanRequestConvertsShifts(t *testing.T) {
 	}
 }
 
-func TestUnitFlattenShiftsKeepsThePreviousOrder(t *testing.T) {
-	api := []platformclientv2.Workplanshift{shift("Alpha", "0"), shift("Zulu", "1"), shift("Mike", "2"), shift("Brand new", "3")}
+func shiftNamesAndIds(flattened []interface{}) []string {
+	var result []string
+	for _, item := range flattened {
+		shiftMap := item.(map[string]interface{})
+		result = append(result, shiftMap["name"].(string)+":"+shiftMap["id"].(string))
+	}
+	return result
+}
+
+func TestUnitFlattenShiftsKeepsThePreviousOrderByIdEvenWithTheSameName(t *testing.T) {
+	api := []platformclientv2.Workplanshift{shift("Day", "10"), shift("Day", "11"), shift("Night", "12"), shift("Brand new", "13")}
 	prior := []interface{}{
-		map[string]interface{}{"name": "Zulu"},
-		map[string]interface{}{"name": "Alpha"},
-		map[string]interface{}{"name": "Mike"},
+		map[string]interface{}{"id": "12", "name": "Night"},
+		map[string]interface{}{"id": "11", "name": "Day"},
+		map[string]interface{}{"id": "10", "name": "Day"},
 	}
 
-	flattened := flattenShifts(&api, prior)
-	var names []string
-	for _, item := range flattened {
-		names = append(names, item.(map[string]interface{})["name"].(string))
-	}
-	if !reflect.DeepEqual(names, []string{"Zulu", "Alpha", "Mike", "Brand new"}) {
-		t.Errorf("expected the previous order followed by new shifts, got %v", names)
+	got := shiftNamesAndIds(flattenShifts(&api, prior))
+	if !reflect.DeepEqual(got, []string{"Night:12", "Day:11", "Day:10", "Brand new:13"}) {
+		t.Errorf("expected the previous order followed by new shifts, got %v", got)
 	}
 }
 
-func TestUnitFlattenShiftsSortsByNameWithoutPriorState(t *testing.T) {
-	api := []platformclientv2.Workplanshift{shift("Zulu", "1"), shift("Alpha", "0")}
-	flattened := flattenShifts(&api, nil)
-	names := []string{flattened[0].(map[string]interface{})["name"].(string), flattened[1].(map[string]interface{})["name"].(string)}
-	if !sort.StringsAreSorted(names) {
-		t.Errorf("expected a stable order when importing, got %v", names)
+func TestUnitFlattenShiftsFindsAShiftThatHasNoIdYetByName(t *testing.T) {
+	// right after a create the previous shifts are the configured ones, which have no id
+	api := []platformclientv2.Workplanshift{shift("Alpha", "0"), shift("Zulu", "1")}
+	prior := []interface{}{
+		map[string]interface{}{"id": "", "name": "Zulu"},
+		map[string]interface{}{"id": "", "name": "Alpha"},
+	}
+
+	got := shiftNamesAndIds(flattenShifts(&api, prior))
+	if !reflect.DeepEqual(got, []string{"Zulu:1", "Alpha:0"}) {
+		t.Errorf("expected the configured order, got %v", got)
+	}
+}
+
+func TestUnitFlattenShiftsSortsByIdWithoutPriorState(t *testing.T) {
+	api := []platformclientv2.Workplanshift{shift("Zulu", "10"), shift("Alpha", "9"), shift("Mike", "100")}
+
+	got := shiftNamesAndIds(flattenShifts(&api, nil))
+	if !reflect.DeepEqual(got, []string{"Alpha:9", "Zulu:10", "Mike:100"}) {
+		t.Errorf("expected the shifts by numeric id when importing, got %v", got)
 	}
 }
 
@@ -315,63 +337,9 @@ func TestUnitFlattenActivitiesKeepsThePreviousOrder(t *testing.T) {
 	}
 }
 
-func TestUnitFormatValidationMessages(t *testing.T) {
-	response := &platformclientv2.Validateworkplanresponse{Messages: &platformclientv2.Validateworkplanmessages{
-		ViolationMessages: &[]platformclientv2.Workplanconfigurationviolationmessage{{
-			Severity: platformclientv2.String("Error"),
-			VarType:  platformclientv2.String("DailyShiftHasNoDaysSelected"),
-			Arguments: &[]platformclientv2.Workplanvalidationmessageargument{
-				{VarType: platformclientv2.String("ShiftName"), Value: platformclientv2.String("Day")},
-			},
-		}},
-	}}
-
-	got := formatValidationMessages(response)
-	if got != "- Error: DailyShiftHasNoDaysSelected (ShiftName=Day)" {
-		t.Errorf("unexpected message %q", got)
-	}
-	if formatValidationMessages(&platformclientv2.Validateworkplanresponse{}) != "" {
-		t.Error("expected no text when there are no messages")
-	}
-}
-
 func stubProxy() (*workPlanProxy, *[]string) {
 	calls := &[]string{}
 	return &workPlanProxy{}, calls
-}
-
-func TestUnitValidationDetailsOnlyAskedAfterABadRequest(t *testing.T) {
-	asked := 0
-	proxy, _ := stubProxy()
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		asked++
-		return &platformclientv2.Validateworkplanresponse{Messages: &platformclientv2.Validateworkplanmessages{
-			ViolationMessages: &[]platformclientv2.Workplanconfigurationviolationmessage{{Severity: platformclientv2.String("Error"), VarType: platformclientv2.String("NoShifts")}},
-		}}, nil, nil
-	}
-	request := func() *platformclientv2.Workplan {
-		return &platformclientv2.Workplan{Name: platformclientv2.String("Plan")}
-	}
-
-	if got := validationDetails(context.Background(), proxy, "mu", "plan", &platformclientv2.APIResponse{StatusCode: http.StatusInternalServerError}, request); got != "" || asked != 0 {
-		t.Errorf("a server error must not trigger validation, got %q after %d call(s)", got, asked)
-	}
-	got := validationDetails(context.Background(), proxy, "mu", "plan", &platformclientv2.APIResponse{StatusCode: http.StatusBadRequest}, request)
-	if asked != 1 || !strings.Contains(got, "Validation messages:") || !strings.Contains(got, "NoShifts") {
-		t.Errorf("expected the validation messages after a bad request, got %q", got)
-	}
-}
-
-func TestUnitValidationDetailsIgnoresAFailedValidationCall(t *testing.T) {
-	proxy, _ := stubProxy()
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		return nil, nil, fmt.Errorf("validate is down")
-	}
-	got := validationDetails(context.Background(), proxy, "mu", newWorkPlanId, &platformclientv2.APIResponse{StatusCode: http.StatusBadRequest},
-		func() *platformclientv2.Workplan { return &platformclientv2.Workplan{} })
-	if got != "" {
-		t.Errorf("the original error must stand when the messages cannot be read, got %q", got)
-	}
 }
 
 func TestUnitDeleteUnassignsAgentsBeforeDeleting(t *testing.T) {
@@ -437,103 +405,5 @@ func TestUnitDeleteTreatsAMissingWorkPlanAsDeleted(t *testing.T) {
 	}
 	if diagErr := deleteWorkPlanAndUnassignAgents(context.Background(), proxy, "mu", "plan"); diagErr != nil {
 		t.Errorf("a work plan that is already gone must not fail the delete, got %v", diagErr)
-	}
-}
-
-func invalidResponse() *platformclientv2.Validateworkplanresponse {
-	return &platformclientv2.Validateworkplanresponse{
-		Valid: platformclientv2.Bool(false),
-		Messages: &platformclientv2.Validateworkplanmessages{
-			ViolationMessages: &[]platformclientv2.Workplanconfigurationviolationmessage{{Severity: platformclientv2.String("Error"), VarType: platformclientv2.String("NoShifts")}},
-		},
-	}
-}
-
-func knownConfig() cty.Value {
-	return cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("Plan"), "enabled": cty.True})
-}
-
-func TestUnitValidateConfiguredWorkPlanFailsAnInvalidNewWorkPlan(t *testing.T) {
-	var validatedId string
-	proxy, _ := stubProxy()
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		validatedId = workPlanId
-		return invalidResponse(), nil, nil
-	}
-
-	err := validateNewWorkPlan(context.Background(), proxy, "mu", knownConfig())
-	if err == nil || !strings.Contains(err.Error(), "NoShifts") {
-		t.Errorf("expected the validation messages in the error, got %v", err)
-	}
-	if validatedId != newWorkPlanId {
-		t.Errorf("a new work plan must be validated as %q, got %q", newWorkPlanId, validatedId)
-	}
-}
-
-func TestUnitValidateConfiguredWorkPlanValidatesChangesOnTopOfTheCurrentWorkPlan(t *testing.T) {
-	var request *platformclientv2.Workplanvalidationrequest
-	proxy, _ := stubProxy()
-	proxy.getWorkPlanByIdAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error) {
-		return &platformclientv2.Workplan{Shifts: &[]platformclientv2.Workplanshift{shift("Day", "0")}, Agents: &[]platformclientv2.Deletableuserreference{}}, nil, nil
-	}
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		request = workPlan
-		return &platformclientv2.Validateworkplanresponse{Valid: platformclientv2.Bool(true)}, nil, nil
-	}
-	config := cty.ObjectVal(map[string]cty.Value{
-		"name":   cty.StringVal("Plan"),
-		"shifts": cty.ListValEmpty(cty.Object(map[string]cty.Type{"name": cty.String})),
-	})
-
-	if err := validateExistingWorkPlan(context.Background(), proxy, "mu", "plan-1", config); err != nil {
-		t.Fatalf("expected a valid work plan to pass, got %v", err)
-	}
-	if request == nil || request.Shifts == nil || len(*request.Shifts) != 1 || !*(*request.Shifts)[0].Delete {
-		t.Errorf("expected the removal of the configured-away shift to be part of the validated changes, got %+v", request)
-	}
-}
-
-func TestUnitValidateConfiguredWorkPlanSkipsWhatItCannotCheck(t *testing.T) {
-	asked := false
-	proxy, _ := stubProxy()
-	proxy.getWorkPlanByIdAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string) (*platformclientv2.Workplan, *platformclientv2.APIResponse, error) {
-		return nil, nil, fmt.Errorf("cannot read")
-	}
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		asked = true
-		return invalidResponse(), nil, nil
-	}
-
-	unknown := cty.ObjectVal(map[string]cty.Value{"name": cty.UnknownVal(cty.String)})
-	if err := validateNewWorkPlan(context.Background(), proxy, "mu", unknown); err != nil || asked {
-		t.Errorf("a configuration with unknown values must not be validated, got %v (asked %v)", err, asked)
-	}
-	if err := validateNewWorkPlan(context.Background(), proxy, "", knownConfig()); err != nil || asked {
-		t.Errorf("an unknown management unit must not be validated, got %v (asked %v)", err, asked)
-	}
-	if err := validateExistingWorkPlan(context.Background(), proxy, "mu", "plan-1", knownConfig()); err != nil || asked {
-		t.Errorf("a work plan that cannot be read must not fail the plan, got %v (asked %v)", err, asked)
-	}
-}
-
-func TestUnitValidateConfiguredWorkPlanDoesNotFailThePlanWhenValidationFails(t *testing.T) {
-	proxy, _ := stubProxy()
-	proxy.validateWorkPlanAttr = func(ctx context.Context, p *workPlanProxy, managementUnitId string, workPlanId string, workPlan *platformclientv2.Workplanvalidationrequest) (*platformclientv2.Validateworkplanresponse, *platformclientv2.APIResponse, error) {
-		return nil, &platformclientv2.APIResponse{StatusCode: http.StatusInternalServerError}, fmt.Errorf("validate is down")
-	}
-	if err := validateNewWorkPlan(context.Background(), proxy, "mu", knownConfig()); err != nil {
-		t.Errorf("an unavailable validation must not fail the plan, got %v", err)
-	}
-}
-
-func TestUnitConfigurableKeysExcludeReadOnlyAttributes(t *testing.T) {
-	keys := configurableKeys()
-	for _, key := range keys {
-		if key == "valid" {
-			t.Error("the read only valid attribute is not configurable")
-		}
-	}
-	if !reflect.DeepEqual(append([]string(nil), keys...), keys) || len(keys) < 30 {
-		t.Errorf("expected the configurable attributes, got %v", keys)
 	}
 }

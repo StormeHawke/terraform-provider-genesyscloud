@@ -72,7 +72,7 @@ resource "genesyscloud_workforcemanagement_managementunits_workplanrotation" "ex
 ### Optional
 
 - `agents` (Block Set) The agents that follow this work plan rotation. This is authoritative for the work plan rotation: agents in it that are not listed are removed. An agent can only be in one work plan rotation, so listing an agent here removes them from their current rotation. (see [below for nested schema](#nestedblock--agents))
-- `enabled` (Boolean) Whether the work plan rotation is enabled for scheduling. Genesys Cloud always creates a work plan rotation enabled, so creating one that is disabled takes a second request.
+- `enabled` (Boolean) Whether the work plan rotation is enabled for scheduling. Genesys Cloud always creates a work plan rotation enabled, so a work plan rotation cannot be created with this set to false. Set it to false after the work plan rotation has been created.
 - `end_date` (String) The last date in the business unit's time zone on which the work plan rotation applies, in the format yyyy-MM-dd. Leave it out for an open ended work plan rotation.
 
 ### Read-Only

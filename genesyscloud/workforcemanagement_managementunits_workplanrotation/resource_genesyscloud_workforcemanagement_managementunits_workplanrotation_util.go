@@ -234,6 +234,24 @@ func flattenWorkPlanIds(pattern *platformclientv2.Workplanpatternresponse) []int
 	return ids
 }
 
+// validateNotCreatedDisabled rejects a work plan rotation that is created disabled. Genesys Cloud always creates a work plan rotation enabled,
+// and a disabled one skips validation that an enabled one has to pass, so a rotation that is created and then disabled in a second request
+// could be rejected for something that would have been accepted disabled. A rotation can be disabled by a later update.
+func validateNotCreatedDisabled(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
+	return checkNotCreatedDisabled(diff.Id() == "", diff.GetRawConfig())
+}
+
+// checkNotCreatedDisabled fails when a work plan rotation that does not exist yet is configured with enabled set to false
+func checkNotCreatedDisabled(creating bool, config cty.Value) error {
+	if !creating {
+		return nil
+	}
+	if enabled := wfm.BoolOf(config, "enabled"); enabled != nil && !*enabled {
+		return fmt.Errorf("a work plan rotation cannot be created disabled, because Genesys Cloud always creates it enabled: create it enabled and set enabled to false in a later apply")
+	}
+	return nil
+}
+
 // validateUniqueAgents rejects a configuration that lists an agent more than once, because agents are matched by user id
 func validateUniqueAgents(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
 	if !diff.NewValueKnown("agents") {

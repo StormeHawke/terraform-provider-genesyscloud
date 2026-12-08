@@ -1,7 +1,6 @@
 package workforcemanagement_managementunits_workplan
 
 import (
-	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/customdiff"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/provider"
 	resourceExporter "github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/resource_exporter"
@@ -86,8 +85,13 @@ var activityResource = &schema.Resource{
 
 var shiftResource = &schema.Resource{
 	Schema: map[string]*schema.Schema{
+		"id": {
+			Description: `The id of the shift. Genesys Cloud does not keep the order of shifts and nothing else about a shift has to be unique, so a configured shift is matched to the shift in the same position as it was in the last applied configuration.`,
+			Type:        schema.TypeString,
+			Computed:    true,
+		},
 		"name": {
-			Description: `The name of the shift. Shift names must be unique within a work plan, because shifts are matched to existing shifts by name.`,
+			Description: `The name of the shift. It is a description, so it does not have to be unique.`,
 			Type:        schema.TypeString,
 			Required:    true,
 		},
@@ -131,13 +135,12 @@ var shiftResource = &schema.Resource{
 // ResourceWorkPlan registers the genesyscloud_workforcemanagement_managementunits_workplan resource with Terraform
 func ResourceWorkPlan() *schema.Resource {
 	return &schema.Resource{
-		Description: `Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan. An enabled work plan is validated by Genesys Cloud while planning, so a work plan that would be rejected fails the plan with the validation messages. This needs every value to be known, so a work plan that depends on resources created in the same run is only validated when it is applied.`,
+		Description: `Genesys Cloud workforce management management unit work plan, with its shifts and the agents assigned to it. An agent can only have one work plan, so assigning an agent to this work plan unassigns the agent from their current work plan.`,
 
 		CreateContext: provider.CreateWithPooledClient(createWorkPlan),
 		ReadContext:   provider.ReadWithPooledClient(readWorkPlan),
 		UpdateContext: provider.UpdateWithPooledClient(updateWorkPlan),
 		DeleteContext: provider.DeleteWithPooledClient(deleteWorkPlan),
-		CustomizeDiff: customdiff.All(validateShiftNames, validateWorkPlanDuringPlan),
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -154,12 +157,7 @@ func ResourceWorkPlan() *schema.Resource {
 				Type:        schema.TypeString,
 				Required:    true,
 			},
-			"enabled": wfm.OptionalBool(`Whether the work plan is enabled for scheduling. An enabled work plan that fails validation is rejected by Genesys Cloud.`),
-			"valid": {
-				Description: `Whether the work plan is valid.`,
-				Type:        schema.TypeBool,
-				Computed:    true,
-			},
+			"enabled":                                                wfm.OptionalBool(`Whether the work plan is enabled for scheduling. An enabled work plan that fails validation is rejected by Genesys Cloud.`),
 			"constrain_weekly_paid_time":                             wfm.OptionalBool(`Whether the weekly paid time constraint is enabled.`),
 			"flexible_weekly_paid_time":                              wfm.OptionalBool(`Whether the weekly paid time constraint is flexible.`),
 			"weekly_exact_paid_minutes":                              wfm.OptionalInt(`The exact weekly paid time in minutes. Used if flexible_weekly_paid_time is false.`),
@@ -194,7 +192,7 @@ func ResourceWorkPlan() *schema.Resource {
 				Elem:        shiftStartVarianceResource,
 			},
 			"shifts": {
-				Description: `The shifts of this work plan. Shifts are matched to the shifts already on the work plan by name, so names must be unique. Genesys Cloud does not keep shifts in a stable order, so the order of the configuration is kept but has no meaning.`,
+				Description: `The shifts of this work plan. Shift names do not have to be unique, so a configured shift is matched to the existing shift in the same position as it had in the last applied configuration: changing a shift edits it, adding one at the end adds a shift, and removing one from the end deletes it. Reordering the shifts edits them in place. Genesys Cloud does not keep shifts in a stable order, so a shift that is new to the state is placed after the known ones.`,
 				Type:        schema.TypeList,
 				Optional:    true,
 				Computed:    true,

@@ -65,7 +65,7 @@ func ResourceWorkPlanRotation() *schema.Resource {
 		ReadContext:   provider.ReadWithPooledClient(readWorkPlanRotation),
 		UpdateContext: provider.UpdateWithPooledClient(updateWorkPlanRotation),
 		DeleteContext: provider.DeleteWithPooledClient(deleteWorkPlanRotation),
-		CustomizeDiff: customdiff.All(validateUniqueAgents),
+		CustomizeDiff: customdiff.All(validateUniqueAgents, validateNotCreatedDisabled),
 		Importer: &schema.ResourceImporter{
 			StateContext: schema.ImportStatePassthroughContext,
 		},
@@ -83,7 +83,7 @@ func ResourceWorkPlanRotation() *schema.Resource {
 				Required:    true,
 			},
 			"enabled": {
-				Description: `Whether the work plan rotation is enabled for scheduling. Genesys Cloud always creates a work plan rotation enabled, so creating one that is disabled takes a second request.`,
+				Description: `Whether the work plan rotation is enabled for scheduling. Genesys Cloud always creates a work plan rotation enabled, so a work plan rotation cannot be created with this set to false. Set it to false after the work plan rotation has been created.`,
 				Type:        schema.TypeBool,
 				Optional:    true,
 				Computed:    true,

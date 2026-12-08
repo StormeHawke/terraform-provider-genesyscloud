@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -249,22 +250,25 @@ func TestUnitDeleteTreatsAMissingRotationAsDeleted(t *testing.T) {
 	}
 }
 
-func TestUnitDisableSendsEnabledFalseWithTheCurrentVersion(t *testing.T) {
-	var patched *platformclientv2.Updateworkplanrotationrequest
-	proxy := &workPlanRotationProxy{
-		getWorkPlanRotationByIdAttr: func(ctx context.Context, p *workPlanRotationProxy, managementUnitId string, rotationId string) (*platformclientv2.Workplanrotationresponse, *platformclientv2.APIResponse, error) {
-			return &platformclientv2.Workplanrotationresponse{Metadata: &platformclientv2.Wfmversionedentitymetadata{Version: platformclientv2.Int(1)}}, nil, nil
-		},
-		updateWorkPlanRotationAttr: func(ctx context.Context, p *workPlanRotationProxy, managementUnitId string, rotationId string, rotation *platformclientv2.Updateworkplanrotationrequest) (*platformclientv2.Workplanrotationresponse, *platformclientv2.APIResponse, error) {
-			patched = rotation
-			return nil, nil, nil
-		},
+func TestUnitCreatingADisabledRotationIsRejected(t *testing.T) {
+	config := func(enabled cty.Value) cty.Value {
+		return cty.ObjectVal(map[string]cty.Value{"name": cty.StringVal("Rotation"), "enabled": enabled})
 	}
 
-	if diagErr := disableWorkPlanRotation(context.Background(), proxy, "mu", "rotation"); diagErr != nil {
-		t.Fatalf("unexpected error: %v", diagErr)
+	err := checkNotCreatedDisabled(true, config(cty.False))
+	if err == nil || !strings.Contains(err.Error(), "cannot be created disabled") {
+		t.Errorf("expected creating a disabled rotation to be rejected, got %v", err)
 	}
-	if patched.Enabled == nil || *patched.Enabled || *patched.Metadata.Version != 1 || patched.Name != nil || patched.Pattern != nil {
-		t.Errorf("expected only enabled=false and the version to be sent, got %+v", patched)
+	if err := checkNotCreatedDisabled(true, config(cty.True)); err != nil {
+		t.Errorf("expected an enabled rotation to be accepted, got %v", err)
+	}
+	if err := checkNotCreatedDisabled(true, config(cty.NullVal(cty.Bool))); err != nil {
+		t.Errorf("expected a rotation without enabled to be accepted, got %v", err)
+	}
+	if err := checkNotCreatedDisabled(true, config(cty.UnknownVal(cty.Bool))); err != nil {
+		t.Errorf("expected an unknown value to be accepted, got %v", err)
+	}
+	if err := checkNotCreatedDisabled(false, config(cty.False)); err != nil {
+		t.Errorf("expected an existing rotation to be disabled by an update, got %v", err)
 	}
 }
