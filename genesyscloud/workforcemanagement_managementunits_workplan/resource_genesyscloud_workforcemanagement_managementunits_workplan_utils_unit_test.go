@@ -315,6 +315,24 @@ func TestUnitFlattenShiftsFindsAShiftThatHasNoIdYetByName(t *testing.T) {
 	}
 }
 
+func TestUnitFlattenShiftsTellsShiftsWithTheSameNameApartByTheirValues(t *testing.T) {
+	// right after a create, with the server returning the two shifts in the opposite order to the configuration
+	early := shift("Day", "20")
+	early.ExactStartTimeMinutesFromMidnight = platformclientv2.Int(480)
+	late := shift("Day", "21")
+	late.ExactStartTimeMinutesFromMidnight = platformclientv2.Int(900)
+	api := []platformclientv2.Workplanshift{early, late}
+	prior := []interface{}{
+		map[string]interface{}{"id": "", "name": "Day", "exact_start_time_minutes_from_midnight": 900},
+		map[string]interface{}{"id": "", "name": "Day", "exact_start_time_minutes_from_midnight": 480},
+	}
+
+	got := shiftNamesAndIds(flattenShifts(&api, prior))
+	if !reflect.DeepEqual(got, []string{"Day:21", "Day:20"}) {
+		t.Errorf("expected each configured shift to get the id of the shift with its values, got %v", got)
+	}
+}
+
 func TestUnitFlattenShiftsSortsByIdWithoutPriorState(t *testing.T) {
 	api := []platformclientv2.Workplanshift{shift("Zulu", "10"), shift("Alpha", "9"), shift("Mike", "100")}
 
