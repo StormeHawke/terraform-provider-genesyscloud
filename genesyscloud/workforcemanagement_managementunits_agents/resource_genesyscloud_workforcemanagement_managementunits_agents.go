@@ -177,16 +177,15 @@ func applyAgents(ctx context.Context, proxy *managementUnitAgentsProxy, manageme
 	return nil
 }
 
-// moveAgents moves the users into the destination management unit, or out of their management unit when the destination is nil, in as few requests as the move limit allows
+// moveAgents moves the users into the destination management unit, or out of their management unit when the destination is nil, in a single request.
+// The service rejects a move that would put more agents in a management unit than its limit allows, so there is no limit to keep in step here.
 func moveAgents(ctx context.Context, proxy *managementUnitAgentsProxy, userIds []string, destinationManagementUnitId *string) diag.Diagnostics {
-	for _, batch := range chunkIds(userIds, moveBatchSize) {
-		response, resp, err := proxy.moveAgents(ctx, batch, destinationManagementUnitId)
-		if err != nil {
-			return util.BuildAPIDiagnosticError(ResourceType, fmt.Sprintf("Failed to move agents: %s", err), resp)
-		}
-		if resultErr := checkMoveResults(response); resultErr != nil {
-			return util.BuildDiagnosticError(ResourceType, resultErr.Error(), resultErr)
-		}
+	response, resp, err := proxy.moveAgents(ctx, userIds, destinationManagementUnitId)
+	if err != nil {
+		return util.BuildAPIDiagnosticError(ResourceType, fmt.Sprintf("Failed to move agents: %s", err), resp)
+	}
+	if resultErr := checkMoveResults(response); resultErr != nil {
+		return util.BuildDiagnosticError(ResourceType, resultErr.Error(), resultErr)
 	}
 	return nil
 }
@@ -227,16 +226,4 @@ func waitForAgentsRemoved(ctx context.Context, proxy *managementUnitAgentsProxy,
 		}
 		return fmt.Sprintf("management unit %s still has agents that should have been removed", managementUnitId), nil
 	})
-}
-
-func chunkIds(ids []string, size int) [][]string {
-	var chunks [][]string
-	for i := 0; i < len(ids); i += size {
-		end := i + size
-		if end > len(ids) {
-			end = len(ids)
-		}
-		chunks = append(chunks, ids[i:end])
-	}
-	return chunks
 }

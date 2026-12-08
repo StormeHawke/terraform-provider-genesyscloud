@@ -1,17 +1,16 @@
 package workforcemanagement_managementunits_workplan
 
 import (
-	"context"
 	"fmt"
 	"math/big"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/mypurecloud/platform-client-sdk-go/v200/platformclientv2"
-	"github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/provider"
 	"github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/util/wfm"
 )
 
@@ -246,38 +245,30 @@ func activitiesMatch(existing []platformclientv2.Workplanactivity, configured []
 }
 
 // buildShiftUpdates works out the shifts to send so the work plan ends up with the configured shifts.
-// Shifts are matched to the existing ones by name: a matching shift is edited, an unmatched one is added and an existing
-// shift that is not configured is deleted. The activities of an edited shift are only sent when they differ, in which case
-// the existing activities are deleted and the configured ones added.
-func buildShiftUpdates(existing []platformclientv2.Workplanshift, configured []platformclientv2.Workplanshift) ([]platformclientv2.Workplanshift, error) {
-	existingByName := make(map[string][]platformclientv2.Workplanshift)
+// Shift names are not unique and Genesys Cloud does not keep shifts in order, so a configured shift is matched to the existing shift whose id
+// is in the same position in the previous ids, which are the ids of the shifts in the order of the last applied configuration. A matched
+// shift is edited, a configured shift without a match is added and an existing shift that is not matched is deleted. The activities of an
+// edited shift are only sent when they differ, in which case the existing activities are deleted and the configured ones added.
+func buildShiftUpdates(existing []platformclientv2.Workplanshift, configured []platformclientv2.Workplanshift, previousIds []string) []platformclientv2.Workplanshift {
+	existingById := make(map[string]platformclientv2.Workplanshift, len(existing))
 	for _, shift := range existing {
-		if shift.Name != nil {
-			existingByName[*shift.Name] = append(existingByName[*shift.Name], shift)
-		}
+		existingById[wfm.StringValue(shift.Id)] = shift
 	}
 
 	updates := make([]platformclientv2.Workplanshift, 0, len(configured))
 	matched := make(map[string]bool)
-	for _, shift := range configured {
-		name := ""
-		if shift.Name != nil {
-			name = *shift.Name
-		}
-		candidates := existingByName[name]
-		switch {
-		case len(candidates) > 1:
-			return nil, fmt.Errorf("the work plan has %d shifts named %q, so the shift to update cannot be told apart; rename them in Genesys Cloud so the names are unique", len(candidates), name)
-		case len(candidates) == 1:
-			matched[name] = true
-			current := candidates[0]
-			shift.Id = current.Id
-			if shift.Activities != nil {
-				currentActivities := *current.Activities
-				if activitiesMatch(currentActivities, *shift.Activities) {
-					shift.Activities = nil
-				} else {
-					shift.Activities = replacementActivities(currentActivities, *shift.Activities)
+	for i, shift := range configured {
+		if i < len(previousIds) {
+			if current, found := existingById[previousIds[i]]; found {
+				matched[previousIds[i]] = true
+				shift.Id = current.Id
+				if shift.Activities != nil {
+					currentActivities := *current.Activities
+					if activitiesMatch(currentActivities, *shift.Activities) {
+						shift.Activities = nil
+					} else {
+						shift.Activities = replacementActivities(currentActivities, *shift.Activities)
+					}
 				}
 			}
 		}
@@ -285,11 +276,11 @@ func buildShiftUpdates(existing []platformclientv2.Workplanshift, configured []p
 	}
 
 	for _, shift := range existing {
-		if shift.Name == nil || !matched[*shift.Name] {
+		if !matched[wfm.StringValue(shift.Id)] {
 			updates = append(updates, platformclientv2.Workplanshift{Id: shift.Id, Delete: platformclientv2.Bool(true)})
 		}
 	}
-	return updates, nil
+	return updates
 }
 
 func replacementActivities(existing []platformclientv2.Workplanactivity, configured []platformclientv2.Workplanactivity) *[]platformclientv2.Workplanactivity {
@@ -374,17 +365,14 @@ func shiftToCreate(shift platformclientv2.Workplanshift) platformclientv2.Create
 
 // buildUpdateWorkPlanRequest builds the patch for a work plan from the configuration and the current state of the work plan.
 // Attributes that are not configured are left out, so the work plan keeps their current values.
-func buildUpdateWorkPlanRequest(config cty.Value, current *platformclientv2.Workplan) (*platformclientv2.Workplan, error) {
+func buildUpdateWorkPlanRequest(config cty.Value, current *platformclientv2.Workplan, previousShiftIds []string) *platformclientv2.Workplan {
 	request := &platformclientv2.Workplan{}
 	assignScalars(request, config, workPlanScalarKeys)
 	request.OptionalDays = dayWrapper(config, "optional_days")
 	request.ShiftStartVariances = readShiftStartVariances(config)
 
 	if configuredShifts := readShifts(config); configuredShifts != nil {
-		updates, err := buildShiftUpdates(*current.Shifts, *configuredShifts)
-		if err != nil {
-			return nil, err
-		}
+		updates := buildShiftUpdates(*current.Shifts, *configuredShifts, previousShiftIds)
 		request.Shifts = &updates
 	}
 
@@ -398,7 +386,7 @@ func buildUpdateWorkPlanRequest(config cty.Value, current *platformclientv2.Work
 	if current.Metadata != nil && current.Metadata.Version != nil {
 		request.Metadata = &platformclientv2.Wfmversionedentitymetadata{Version: current.Metadata.Version}
 	}
-	return request, nil
+	return request
 }
 
 func flattenActivities(activities *[]platformclientv2.Workplanactivity, priorOrder []map[string]interface{}) []interface{} {
@@ -435,55 +423,74 @@ func activityMatchesPrior(activity platformclientv2.Workplanactivity, prior map[
 		intValue(activity.LengthMinutes) == intOfInterface(prior["length_minutes"])
 }
 
+// flattenShifts returns the shifts in the order of the previous shifts, so the order of the state does not change between reads. A previous shift
+// is found by its id, or by its name when it has no id yet, which is the case for a shift that was just created. Shifts that are not in the previous
+// shifts follow in the order of their ids.
 func flattenShifts(shifts *[]platformclientv2.Workplanshift, priorShifts []interface{}) []interface{} {
 	remaining := append([]platformclientv2.Workplanshift(nil), *shifts...)
-	sort.SliceStable(remaining, func(i, j int) bool { return wfm.StringValue(remaining[i].Name) < wfm.StringValue(remaining[j].Name) })
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return shiftIdLess(wfm.StringValue(remaining[i].Id), wfm.StringValue(remaining[j].Id))
+	})
 
-	priorByName := make(map[string][]map[string]interface{})
-	var priorNames []string
+	ordered := make([]platformclientv2.Workplanshift, 0, len(remaining))
+	priorActivities := make([][]map[string]interface{}, 0, len(remaining))
 	for _, prior := range priorShifts {
 		priorMap, ok := prior.(map[string]interface{})
 		if !ok {
 			continue
 		}
-		name := fmt.Sprint(priorMap["name"])
-		priorNames = append(priorNames, name)
-		var priorActivities []map[string]interface{}
-		if activities, ok := priorMap["activities"].([]interface{}); ok {
-			for _, activity := range activities {
-				if activityMap, ok := activity.(map[string]interface{}); ok {
-					priorActivities = append(priorActivities, activityMap)
-				}
-			}
-		}
-		priorByName[name] = priorActivities
-	}
-
-	ordered := make([]platformclientv2.Workplanshift, 0, len(remaining))
-	for _, name := range priorNames {
+		id, _ := priorMap["id"].(string)
+		name, _ := priorMap["name"].(string)
 		for i, candidate := range remaining {
-			if wfm.StringValue(candidate.Name) == name {
+			if (id != "" && wfm.StringValue(candidate.Id) == id) || (id == "" && wfm.StringValue(candidate.Name) == name) {
 				ordered = append(ordered, candidate)
+				priorActivities = append(priorActivities, activityMaps(priorMap["activities"]))
 				remaining = append(remaining[:i], remaining[i+1:]...)
 				break
 			}
 		}
 	}
-	ordered = append(ordered, remaining...)
+	for _, shift := range remaining {
+		ordered = append(ordered, shift)
+		priorActivities = append(priorActivities, nil)
+	}
 
 	flattened := make([]interface{}, 0, len(ordered))
-	for _, shift := range ordered {
+	for i, shift := range ordered {
 		shiftMap := scalarsToMap(shift, shiftScalarKeys)
+		shiftMap["id"] = wfm.StringValue(shift.Id)
 		if shift.Days != nil && shift.Days.Values != nil {
 			shiftMap["days"] = wfm.StringSet(*shift.Days.Values)
 		}
 		if shift.PlanningPeriodConstraints != nil {
 			shiftMap["planning_period_constraints"] = []interface{}{scalarsToMap(shift.PlanningPeriodConstraints, planningPeriodConstraintKeys)}
 		}
-		shiftMap["activities"] = flattenActivities(shift.Activities, priorByName[wfm.StringValue(shift.Name)])
+		shiftMap["activities"] = flattenActivities(shift.Activities, priorActivities[i])
 		flattened = append(flattened, shiftMap)
 	}
 	return flattened
+}
+
+func activityMaps(value interface{}) []map[string]interface{} {
+	var maps []map[string]interface{}
+	if activities, ok := value.([]interface{}); ok {
+		for _, activity := range activities {
+			if activityMap, ok := activity.(map[string]interface{}); ok {
+				maps = append(maps, activityMap)
+			}
+		}
+	}
+	return maps
+}
+
+// shiftIdLess orders shift ids as numbers, because Genesys Cloud ids shifts with integers, and falls back to text for anything else
+func shiftIdLess(a string, b string) bool {
+	first, firstErr := strconv.Atoi(a)
+	second, secondErr := strconv.Atoi(b)
+	if firstErr == nil && secondErr == nil {
+		return first < second
+	}
+	return a < b
 }
 
 func flattenShiftStartVariances(variances *platformclientv2.Listwrappershiftstartvariance) *schema.Set {
@@ -511,153 +518,6 @@ func intOfInterface(value interface{}) int {
 		return number
 	}
 	return 0
-}
-
-// validateShiftNames rejects a configuration with two shifts of the same name, because shifts are matched to existing shifts by name
-func validateShiftNames(_ context.Context, diff *schema.ResourceDiff, _ interface{}) error {
-	if !diff.NewValueKnown("shifts") {
-		return nil
-	}
-
-	seen := make(map[string]bool)
-	for _, shift := range diff.Get("shifts").([]interface{}) {
-		shiftMap, ok := shift.(map[string]interface{})
-		if !ok {
-			continue
-		}
-		name := fmt.Sprint(shiftMap["name"])
-		if seen[name] {
-			return fmt.Errorf("shift names must be unique within a work plan, %q is used more than once", name)
-		}
-		seen[name] = true
-	}
-	return nil
-}
-
-// toValidationRequest converts a work plan patch into the request of the validate route, which takes the same changes
-func toValidationRequest(workPlan *platformclientv2.Workplan) *platformclientv2.Workplanvalidationrequest {
-	request := &platformclientv2.Workplanvalidationrequest{
-		OptionalDays:        workPlan.OptionalDays,
-		ShiftStartVariances: workPlan.ShiftStartVariances,
-		Shifts:              workPlan.Shifts,
-		Agents:              workPlan.Agents,
-	}
-	copyScalars(request, workPlan, workPlanScalarKeys)
-	return request
-}
-
-// formatValidationMessages describes why a work plan is invalid, in a form that can be added to an error
-func formatValidationMessages(response *platformclientv2.Validateworkplanresponse) string {
-	if response.Messages == nil {
-		return ""
-	}
-
-	var lines []string
-	for _, message := range *response.Messages.ViolationMessages {
-		lines = append(lines, fmt.Sprintf("- %s: %s%s", wfm.StringValue(message.Severity), wfm.StringValue(message.VarType), formatArguments(message.Arguments)))
-	}
-	if conflict := response.Messages.ConstraintConflictMessage; conflict != nil {
-		if conflict.Message != nil {
-			lines = append(lines, fmt.Sprintf("- Constraint conflict: %s%s", wfm.StringValue(conflict.Message.VarType), formatArguments(conflict.Message.Arguments)))
-		}
-		if conflict.ConflictedConstraintMessages != nil && len(*conflict.ConflictedConstraintMessages) > 0 {
-			lines = append(lines, fmt.Sprintf("  (%d conflicting constraints)", len(*conflict.ConflictedConstraintMessages)))
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
-func formatArguments(arguments *[]platformclientv2.Workplanvalidationmessageargument) string {
-	if arguments == nil || len(*arguments) == 0 {
-		return ""
-	}
-	parts := make([]string, 0, len(*arguments))
-	for _, argument := range *arguments {
-		parts = append(parts, fmt.Sprintf("%s=%s", wfm.StringValue(argument.VarType), wfm.StringValue(argument.Value)))
-	}
-	return " (" + strings.Join(parts, ", ") + ")"
-}
-
-// validateWorkPlanDuringPlan asks Genesys Cloud to validate an enabled work plan while planning, so an invalid work plan fails the plan
-// with the reasons instead of failing the apply. Genesys Cloud only rejects enabled work plans that are invalid, so disabled ones are
-// not checked. It does nothing when the configuration is not fully known yet, which is the case when it refers to resources that are created
-// in the same run, and it never fails the plan because validation could not be performed.
-func validateWorkPlanDuringPlan(ctx context.Context, diff *schema.ResourceDiff, meta interface{}) error {
-	providerMeta, ok := meta.(*provider.ProviderMeta)
-	if !ok || providerMeta == nil {
-		return nil
-	}
-	if diff.Id() != "" && !diff.HasChanges(configurableKeys()...) {
-		return nil
-	}
-	if enabled, _ := diff.Get("enabled").(bool); !enabled {
-		return nil
-	}
-
-	managementUnitId := diff.Get("management_unit_id").(string)
-	proxy := getWorkPlanProxy(providerMeta.ClientConfig)
-	if diff.Id() == "" {
-		return validateNewWorkPlan(ctx, proxy, managementUnitId, diff.GetRawConfig())
-	}
-	_, workPlanId := SplitWorkPlanTerraformId(diff.Id())
-	return validateExistingWorkPlan(ctx, proxy, managementUnitId, workPlanId, diff.GetRawConfig())
-}
-
-// validateNewWorkPlan validates the configuration as a work plan that does not exist yet
-func validateNewWorkPlan(ctx context.Context, proxy *workPlanProxy, managementUnitId string, config cty.Value) error {
-	if !canValidateWorkPlan(managementUnitId, config) {
-		return nil
-	}
-	return validateWorkPlanRequest(ctx, proxy, managementUnitId, newWorkPlanId, &platformclientv2.Workplan{}, config)
-}
-
-// validateExistingWorkPlan validates the configured changes on top of the current work plan
-func validateExistingWorkPlan(ctx context.Context, proxy *workPlanProxy, managementUnitId string, workPlanId string, config cty.Value) error {
-	if !canValidateWorkPlan(managementUnitId, config) {
-		return nil
-	}
-	current, _, err := proxy.getWorkPlanById(ctx, managementUnitId, workPlanId)
-	if err != nil {
-		return nil
-	}
-	return validateWorkPlanRequest(ctx, proxy, managementUnitId, workPlanId, current, config)
-}
-
-// canValidateWorkPlan reports whether there is enough to validate: the management unit has to be known, and so does the whole configuration
-func canValidateWorkPlan(managementUnitId string, config cty.Value) bool {
-	return managementUnitId != "" && config.IsWhollyKnown()
-}
-
-// validateWorkPlanRequest asks Genesys Cloud to validate the configured changes on top of the current work plan, and fails with the reasons if it is not valid
-func validateWorkPlanRequest(ctx context.Context, proxy *workPlanProxy, managementUnitId string, workPlanId string, current *platformclientv2.Workplan, config cty.Value) error {
-	request, err := buildUpdateWorkPlanRequest(config, current)
-	if err != nil {
-		// Ambiguous shift names on the work plan are reported when it is applied
-		return nil
-	}
-
-	validation, _, err := proxy.validateWorkPlan(ctx, managementUnitId, workPlanId, toValidationRequest(request))
-	if err != nil || *validation.Valid {
-		return nil
-	}
-
-	messages := formatValidationMessages(validation)
-	if messages == "" {
-		return fmt.Errorf("the work plan is not valid according to Genesys Cloud, and an enabled work plan that is not valid cannot be saved")
-	}
-	return fmt.Errorf("the work plan is not valid according to Genesys Cloud, and an enabled work plan that is not valid cannot be saved:\n%s", messages)
-}
-
-// configurableKeys returns the attributes that can be set in the configuration, which are all of them except the read only ones
-func configurableKeys() []string {
-	keys := make([]string, 0)
-	for key, attribute := range ResourceWorkPlan().Schema {
-		if attribute.Optional || attribute.Required {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
-	return keys
 }
 
 // GenerateWorkPlanResource returns terraform config for a work plan, used in tests
