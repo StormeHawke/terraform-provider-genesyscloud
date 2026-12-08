@@ -10,14 +10,6 @@ import (
 	"github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/util/lists"
 )
 
-const (
-	// moveBatchSize is the maximum number of users sent per move request, which the service prefers over many small requests.
-	// The service rejects a move with more users than the organization's agents.per.management.unit.max limit, whose only allowed
-	// values are 1500 (the default) and 2000. 1500 is therefore valid for every organization, and an organization that raised its limit
-	// only needs one extra request for a larger move, so the limit is not looked up.
-	moveBatchSize = 1500
-)
-
 // acceptedMoveResults are the move results that mean the user is, or already was, in the requested management unit
 var acceptedMoveResults = map[string]bool{
 	"MoveSuccessful": true,
