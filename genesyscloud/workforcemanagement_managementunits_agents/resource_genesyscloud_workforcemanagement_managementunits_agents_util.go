@@ -10,6 +10,11 @@ import (
 	"github.com/mypurecloud/terraform-provider-genesyscloud/genesyscloud/util/lists"
 )
 
+// moveRequestMaxUsers is the most users the service accepts in one move request. It is a limit on the request itself, set so the request
+// does not exceed the maximum size of a message on the queue it is processed from, and it does not depend on how many agents a management unit
+// or the organization may have, so it does not change when those limits do.
+const moveRequestMaxUsers = 1500
+
 // acceptedMoveResults are the move results that mean the user is, or already was, in the requested management unit
 var acceptedMoveResults = map[string]bool{
 	"MoveSuccessful": true,
