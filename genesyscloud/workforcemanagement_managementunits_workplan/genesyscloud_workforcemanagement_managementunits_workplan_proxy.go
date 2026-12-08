@@ -108,7 +108,7 @@ func createWorkPlanFn(ctx context.Context, p *workPlanProxy, managementUnitId st
 
 // getAllWorkPlansFn is the implementation for retrieving all work plans of a management unit in Genesys Cloud
 func getAllWorkPlansFn(ctx context.Context, p *workPlanProxy, managementUnitId string) (*[]platformclientv2.Workplanlistitemresponse, *platformclientv2.APIResponse, error) {
-	listing, resp, err := p.workforceManagementApi.GetWorkforcemanagementManagementunitWorkplans(managementUnitId, nil, nil)
+	listing, resp, err := p.workforceManagementApi.GetWorkforcemanagementManagementunitWorkplans(managementUnitId, nil, nil, false)
 	if err != nil {
 		return nil, resp, err
 	}
