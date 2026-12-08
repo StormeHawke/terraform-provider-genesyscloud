@@ -194,9 +194,9 @@ func TestUnitApplyAgentsSendsLargeMovesAsOneRequest(t *testing.T) {
 	}
 }
 
-func TestUnitApplyAgentsSendsEveryMoveInOneRequest(t *testing.T) {
+func TestUnitApplyAgentsSplitsMovesAboveTheRequestLimit(t *testing.T) {
 	fastPolling(t)
-	users := make([]string, 3200)
+	users := make([]string, 2000)
 	for i := range users {
 		users[i] = fmt.Sprintf("user-%04d", i)
 	}
@@ -206,7 +206,11 @@ func TestUnitApplyAgentsSendsEveryMoveInOneRequest(t *testing.T) {
 	if diagErr != nil {
 		t.Fatalf("unexpected error: %v", diagErr)
 	}
-	if len(api.movedIn) != 1 || len(api.movedIn[0]) != 3200 {
-		t.Errorf("expected a single move request with all 3200 users, got %d request(s)", len(api.movedIn))
+	if len(api.movedIn) != 2 || len(api.movedIn[0]) != 1500 || len(api.movedIn[1]) != 500 {
+		sizes := make([]int, len(api.movedIn))
+		for i, batch := range api.movedIn {
+			sizes[i] = len(batch)
+		}
+		t.Errorf("expected a management unit of 2000 agents to be moved in requests of 1500 and 500 users, got %v", sizes)
 	}
 }
