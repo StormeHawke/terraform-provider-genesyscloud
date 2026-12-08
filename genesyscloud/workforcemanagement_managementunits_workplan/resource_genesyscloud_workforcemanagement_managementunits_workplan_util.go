@@ -439,15 +439,11 @@ func flattenShifts(shifts *[]platformclientv2.Workplanshift, priorShifts []inter
 		if !ok {
 			continue
 		}
-		id, _ := priorMap["id"].(string)
-		name, _ := priorMap["name"].(string)
-		for i, candidate := range remaining {
-			if (id != "" && wfm.StringValue(candidate.Id) == id) || (id == "" && wfm.StringValue(candidate.Name) == name) {
-				ordered = append(ordered, candidate)
-				priorActivities = append(priorActivities, activityMaps(priorMap["activities"]))
-				remaining = append(remaining[:i], remaining[i+1:]...)
-				break
-			}
+		match := findPriorShift(remaining, priorMap)
+		if match >= 0 {
+			ordered = append(ordered, remaining[match])
+			priorActivities = append(priorActivities, activityMaps(priorMap["activities"]))
+			remaining = append(remaining[:match], remaining[match+1:]...)
 		}
 	}
 	for _, shift := range remaining {
@@ -469,6 +465,51 @@ func flattenShifts(shifts *[]platformclientv2.Workplanshift, priorShifts []inter
 		flattened = append(flattened, shiftMap)
 	}
 	return flattened
+}
+
+// findPriorShift returns the index of the shift that a previous shift of the state refers to, or -1. A previous shift is found by its id. One
+// without an id, which is a configured shift that was just created, is found by its name; shifts that share a name are told apart by how many
+// of the configured values they have, and only shifts that are the same in all of them are taken in the order of their ids, which makes no difference.
+func findPriorShift(candidates []platformclientv2.Workplanshift, priorMap map[string]interface{}) int {
+	id, _ := priorMap["id"].(string)
+	name, _ := priorMap["name"].(string)
+
+	best, bestScore := -1, -1
+	for i, candidate := range candidates {
+		if id != "" {
+			if wfm.StringValue(candidate.Id) == id {
+				return i
+			}
+			continue
+		}
+		if wfm.StringValue(candidate.Name) != name {
+			continue
+		}
+		if score := shiftSimilarity(priorMap, candidate); score > bestScore {
+			best, bestScore = i, score
+		}
+	}
+	return best
+}
+
+// shiftSimilarity counts the values of a previous shift that the shift of the api has as well
+func shiftSimilarity(priorMap map[string]interface{}, shift platformclientv2.Workplanshift) int {
+	score := 0
+	actual := scalarsToMap(shift, shiftScalarKeys)
+	for _, key := range shiftScalarKeys {
+		if fmt.Sprint(priorMap[key]) == fmt.Sprint(actual[key]) {
+			score++
+		}
+	}
+	if days, ok := priorMap["days"].(*schema.Set); ok && shift.Days != nil && shift.Days.Values != nil {
+		if days.Equal(wfm.StringSet(*shift.Days.Values)) {
+			score++
+		}
+	}
+	if activities, ok := priorMap["activities"].([]interface{}); ok && shift.Activities != nil && len(activities) == len(*shift.Activities) {
+		score++
+	}
+	return score
 }
 
 func activityMaps(value interface{}) []map[string]interface{} {
